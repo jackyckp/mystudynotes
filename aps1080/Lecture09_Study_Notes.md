@@ -1,135 +1,193 @@
 # APS1080: Intro to Reinforcement Learning
-# Lecture 9 Study Notes: World Models & Latent Dynamics
-**Literature Reference**: Ha & Schmidhuber (2018), *"World Models"*; Hafner et al. (DreamerV1-V3, 2020-2023); Schrittwieser et al. (MuZero, Nature 2020)  
-**Course Schedule**: Lecture 9 (Nov 18)
+# Lecture 9 Study Notes: Model-Based RL with Learned Latent Dynamics
+
+**Lecture Source**: `L9 Nov 18.txt`  
+**Algorithms Covered (Simplified)**: **MuZero**, **Dreamer**, and **TD-MPC2**  
+**Core Theme**: Unifying the three primary RL objects (**Model + Value Function + Policy**) in a learned **Latent State Space**
 
 ---
 
-## 1. Motivation: Why World Models?
+## 1. Opening Review (Flagged for Upcoming Test)
 
-Model-free algorithms (like DQN or PPO) achieve remarkable performance but are notoriously **sample inefficient**:
-* Mastering an Atari game or robotic manipulation task often requires tens of millions of environment interactions.
-* In physical robotics or real-world industrial control, gathering millions of trials is economically and physically impossible.
+The professor opened L9 by connecting the previous lectures into a single pipeline:
 
-**World Models** solve this by enabling agents to build an internal generative simulation of the environment ("a mental model"), and then **learn entirely within their own imagination**.
+1. **DQN (Atari 2014 — TD Q-Learning + Neural Networks)**:
+   * **Non-Markovian Mitigation (Frame Stacking)**: A single video frame (`observation`) cannot show velocity or direction of travel, so multiple states alias onto one observation. Stacking prior frames together forms a usable `state`.
+   * **Replay Buffer**:
+     1. **Information reuse** (environment interaction is expensive).
+     2. **Mini-batch error averaging** across samples to stabilize neural network training.
+     3. **Decoupling Action Selection from Learning**: Two parallel processes — the **Actor** interacts with the environment and pushes `(s, a, r, s')` transitions into the Replay Buffer; the **Learner** samples random transitions from the buffer so correlated trajectories do not bias training.
+   * **Limitation of DQN**: Works well on reactive video games, but fails on games requiring **multi-step sequential planning**.
 
-```mermaid
-flowchart TD
-    subgraph Reality["Real World (Sparse & Costly)"]
-        Env["Environment"] -- "Real Frames o_t" --> RealAgent["Data Collection Policy"]
-    end
-    RealAgent -- "Recorded Transitions" --> WM["Train World Model\nLatent Dynamics p(s_{t+1} | s_t, a_t)"]
-    subgraph Imagination["Imagination / Dream (Infinite & Fast)"]
-        WM -- "Simulate Rollouts" --> Dream["Imagine 10^7 Future Transitions\nin Latent Space"]
-        Dream --> LatentAC["Train Actor-Critic\nvia Analytic Value Gradients"]
-    end
-    LatentAC -- "Zero-Shot Policy" --> RealAgent
+2. **Model Learning (L7)**:
+   * **Dyna-Q**: Uses a learned model to simulate trajectories during idle time between real steps, feeding simulated experience into TD/Q-learning.
+   * **Monte Carlo Tree Search (MCTS)**: Plans actions on the fly via a simulator using **UCT** (Upper Confidence Bound for Trees), balancing observed simulated returns against visit counts. Does not require an explicit policy network.
+
+3. **Policy Gradient & Actor-Critic (L8)**:
+   * Because RL has no ground-truth action labels, we maximize performance `J` via **Gradient Ascent**.
+   * High trajectory variance causes wild swings in the policy network. **Actor-Critic** adds a Critic `V(s)` to compute the **Advantage / TD error `delta`**, updating the Actor conditionally only when an action performs better or worse than expected.
+
+---
+
+## 2. Core Framework: Learned Latent Dynamics (`H`, `G`, `F`)
+
+Instead of learning a model over the true physical environment state `P`, L9 introduces **Model-Based RL with Learned Latent Dynamics**: the agent invents its own abstract **Latent State `s`** (called *"fake knowledge"* in class—its only purpose is to help maximize expected return).
+
+### 2.1 Why `H` Instead of Just Frame Stacking?
+* In raw observation space (`O`-space), trajectories **self-intersect** (State Aliasing): three completely different velocity/chasing scenarios can produce the exact same snapshot.
+* Frame stacking is just the simplest identity case of `H`. In general, `H` applies a **non-linear neural transformation** to untangle and separate aliased trajectories in a new latent space.
+
+### 2.2 The Three Unified Neural Network Modules
+All three algorithms in L9 share the same three modules inside a parallel **Actor <-> Replay Buffer <-> Learner** architecture:
+
+```
+Real Environment ---> Observation o_i (and prior frames)
+                            |
+                            v
+                     [ H (Encoder) ]  --->  Latent State s_i
+                                                  |
+                        +-------------------------+-------------------------+
+                        v                                                   v
+               [ G (Latent Model) ]                                [ F (Value & Policy) ]
+               Input: (s_i, a_i)                                   • F_V(s) or F_Q(s, a)
+               Output: r_hat (G_R), s_{i+1} (G_S)                  • F_pi(s) -> Policy
 ```
 
-> 💡 **粵語解構 (點解人類學打波唔洗幾百萬球？——World Models 嘅啟發)**:  
-> 你諗下：點解人類學識揸車只需要十幾廿個鐘，但 DQN 打個雅達利遊戲要撞幾千萬次？  
-> 因為人類個腦入面有套強大嘅「**世界模型（World Model）**」！  
-> 你瞓覺發夢嗰陣，個腦會自動重演：「如果我頭先踩迫力架車會點煞停？」  
-> **World Models 嘅終極思想就係：將 RL Agent 嘅學習過程搬入「夢境」入面！**  
-> Agent 喺真實世界只收集少量數據，建構一個腦內物理引擎；然後喺 GPU 入面以每秒幾百萬步嘅超光速「閉關做夢修煉」！夢中練成神功之後，直接出山接管真實機械人！
+1. **`H` (Encoder, params `c`)**: Maps observation sequence `(o_{i-K}, ..., o_i)` to an abstract latent state `s`.
+2. **`G` (Dynamics & Reward Model, params `phi`)**: Replaces true `P`. Takes `(s, a)` and outputs predicted reward `r_hat` (`G_R`) and predicted next latent state `s'` (`G_S`).
+3. **`F` (Value & Policy Head, params `theta`)**: Contains Value/Q prediction (`F_V` or `F_Q`) and Policy (`F_pi`).
+
+> 💡 **粵語解構 (點解要學虛構嘅 Latent State？)**:
+> 喺原始畫面空間（O-space），唔同情況成日「撞畫面」（Self-intersection / State Aliasing）：同一張截圖可能係 A 追緊 B，亦可能係 B 追緊 A。
+> **神經網絡 `H`** 嘅作用就係做非線性變換，將原本糾纏埋一齊嘅軌跡喺新空間入面**拉開分清楚**。至於呢個潛在狀態 `s` 喺物理上代表咩？RL 唔需要理（教授稱之為 "fake knowledge"）——**只要呢套抽象空間幫我哋最大化 Return，佢就係一個好模型！**
 
 ---
 
-## 2. The Canonical Ha & Schmidhuber Architecture (2018)
+## 3. How to Train `H` and `G` Without Labels? (The Chain Rule)
 
-David Ha and Jürgen Schmidhuber proposed the foundational three-component architecture:
+Because the abstract latent state `s` is invented by the network, **there is no ground-truth label for `s`** in the environment.
 
-```mermaid
-flowchart LR
-    Obs["Observation Frame o_t\n(Raw Pixels)"] --> V["Vision Model (V)\nVariational Autoencoder (VAE)"]
-    V --> LatentZ["Latent State z_t in R^32"]
-    LatentZ & Action["Action a_t"] --> M["Memory Model (M)\nMDN-RNN / Temporal Predictor"]
-    M --> HiddenH["Hidden State h_{t+1}"]
-    LatentZ & HiddenH --> C["Controller (C)\nLinear Policy Network"]
-    C --> NextAction["Action a_{t+1}"]
-```
+**Solution: Derived Reference Data + Calculus Chain Rule**
+* The **Environment Reward `R`** is the one true ground truth coming directly from the real environment.
+* Because `H -> G -> F` is a differentiable chain of neural networks (`o -> H -> s -> G -> (r_hat, s') -> F -> (V, pi)`), any error computed at the downstream outputs produces gradients w.r.t. **all upstream parameters (`theta`, `phi`, `c`)** via the chain rule:
 
-### The Three Modules:
-1. **Vision Model (V)**:
-   - A convolutional **Variational Autoencoder (VAE)**.
-   - Compresses high-dimensional observation frames $o_t$ (e.g., $64 \times 64 \times 3$) into a low-dimensional stochastic latent vector $z_t \in \mathbb{R}^{32}$.
-   - Loss: Reconstruction loss + KL divergence:
-     $$\mathcal{L}_{\text{VAE}} = \|o_t - \hat{o}_t\|^2 + D_{\text{KL}}(q(z_t \mid o_t) \parallel \mathcal{N}(0, I))$$
-2. **Memory Model (M)**:
-   - A **Mixture Density Network-Recurrent Neural Network (MDN-RNN)**.
-   - Predicts the probability distribution of the next latent state $z_{t+1}$ given current action $a_t$ and historical hidden state $h_t$:
-     $$P(z_{t+1} \mid a_t, z_t, h_t)$$
-3. **Controller (C)**:
-   - A compact policy mapping concatenated state $[z_t, h_t] \to a_t$.
-   - Because $V$ and $M$ handle all spatial and temporal feature extraction, the Controller $C$ can be a single linear layer with fewer than 1,000 parameters!
+$$\nabla_{\text{params}} J = \frac{\partial J}{\partial F} \cdot \frac{\partial F}{\partial G} \cdot \frac{\partial G}{\partial H} \cdot \frac{\partial H}{\partial c}$$
 
-### "Learning Inside the Dream":
-* The agent simulates an infinite number of rollouts completely inside the hallucinated latent model $M$ without ever querying the real game engine.
-* The policy learned inside the dream transfers zero-shot to the actual game environment with superhuman performance!
+Three concrete training signals used across L9 algorithms:
+1. **Reward Prediction Error**: Compare `r_hat = G_R(s, a)` with real reward `R` -> gradient flows back through `G` and `H`.
+2. **Observation Decoder (used in Dreamer)**: Add a decoder network mapping `s_{i+1} -> o_hat_{i+1}` and compare with real `o_{i+1}` -> trains Decoder, `G_S`, and `H`.
+3. **Multi-step Sequence Unrolling**: Unroll `H -> G -> G -> ... -> F` across contiguous trajectories -> compare predicted rewards, values, and policies at every step against targets -> creates rich gradients through the entire chain.
 
-> 💡 **粵語解構 (Ha & Schmidhuber 嘅三位一體大腦)**:  
-> 睇下呢三個模組幾咁像真：  
-> - **V 模組（視覺神經）**：負責「睇嘢縮圖」。將成幅複雜嘅 4K 畫面壓縮成得 32 個數字嘅潛在代碼 $z_t$。  
-> - **M 模組（海馬體記憶與想像）**：負責「預測未來」。佢係個 RNN，專門想像：「如果我而家扭軚盤，下一個畫面代碼 $z_{t+1}$ 會係點？」  
-> - **C 模組（小腦運動神經）**：極度輕巧，得幾百粒參數嘅線性網絡！因為對眼同大腦已經幫佢搞掂晒所有特徵提取，佢只要閉目沉思做最簡單嘅動作輸出就搞掂！
+> 💡 **粵語解構 (無標準答案點樣訓練 `H` 同 `G`？)**:
+> 我哋冇 `s` 嘅標準答案，但環境會畀真實嘅 **Reward `R`**（同埋下一張畫面 `o_{i+1}`）。
+> 只要將 `H -> G -> F` 串成一條可微分神經網絡鏈，喺末端計出 Reward 誤差（或者 Value/Policy 誤差、Decoder 重建畫面誤差），靠微積分嘅 **Chain Rule（鏈式法則）** 就可以將梯度一路倒流返去更新 `G` 同 `H`！
 
 ---
 
-## 3. The Dreamer Series: DreamerV1 to DreamerV3
+## 4. The Three SOTA Algorithms (Simplified in L9)
 
-Danijar Hafner et al. evolved latent world models into a unified, general-purpose RL algorithm that masters Atari, continuous control, and Minecraft from scratch.
+All three run **Actor** (action selection -> Replay Buffer) in parallel with **Learner** (sample Replay Buffer -> update `H, G, F`), but differ in **how actions are chosen** and **how the policy is trained**.
 
-### 3.1 Recurrent State-Space Model (RSSM)
-Instead of predicting next frames purely deterministically or purely stochastically, RSSM combines both:
-* **Deterministic Path ($h_t$)**: A GRU cell tracking long-term memory history:
-  $$h_t = f(h_{t-1}, z_{t-1}, a_{t-1})$$
-* **Stochastic Path ($z_t$)**: Captures transition uncertainty and multimodal outcomes:
-  $$z_t \sim p(z_t \mid h_t)$$
+### 4.1 MuZero (MCTS + Multi-Step Sequence Unrolling)
+* **Actor (Action Selection)**: Runs **MCTS** inside the latent model using `H, G, F`. Outputs search policy `pi_MCTS` and search value `V_MCTS`, selects an action, and stores `(o, a, pi_MCTS, V_MCTS, r)` into the Replay Buffer.
+* **Learner (Training)**:
+  * Samples **contiguous sequences** (not single isolated steps) from the Replay Buffer.
+  * Encodes the initial observation with `H`, then unrolls `G` for multiple steps using the stored actions.
+  * At every unrolled step, compares:
+    * `r_hat` vs. real `r`
+    * `F_pi` vs. `pi_MCTS`
+    * `F_V` vs. `V_MCTS`
+  * Backpropagates all errors through the unrolled `H -> G -> G -> F` chain. **(No observation decoder!)**
+* **Complexity**: **Complex Actor** (MCTS) + **Complex Learner** (multi-step sequence unrolling).
+* *Professor's note*: Recommended starting point when multi-step sequential planning is needed; later succeeded by **EfficientZero**.
 
-### 3.2 Learning via Analytic Value Gradients
-Because the latent world model is represented as differentiable neural networks, the agent does **not** need policy gradient score functions!
-It directly **backpropagates value gradients analytically** through imagined rollouts:
-$$\nabla_\theta \mathbb{E} \left[ \sum_{\tau=t}^{t+H} \gamma^{\tau-t} \hat{v}(s_\tau) \right] \quad \leftarrow \text{Backpropagation Through Time (BPTT) in imagination!}$$
+### 4.2 Dreamer (Direct Policy Actor + Imagination Learner)
+* **Actor (Action Selection)**: **Very simple — NO MCTS**. Encodes `o` through `H` to get `s`, then directly samples an action from `F_pi(s)`. Stores `(o, a, s, r)` in the Replay Buffer.
+* **Learner (Training — Two Stages)**:
+  1. **Model Learning**: Samples Replay Buffer to train `H` and `G` using reward prediction error + a **Decoder** reconstructing `o` from `s`.
+  2. **Imagination**: Uses `G` to generate simulated trajectories (*"dreaming"*). Runs **Policy Gradient with Actor-Critic** on those imagined trajectories to train `F_pi` and `F_V`.
+* **Complexity**: **Simple Actor** (`F_pi` only) + **Complex Learner** (model reconstruction + imagination rollouts).
+* *Professor's note*: Evolved into **DreamerV3**. Originally used RNN/GRU models, though modern practice increasingly favors **Transformers / Attention layers** due to RNN instability.
 
-### 3.3 DreamerV3 (2023): Mastering Minecraft from Scratch
-* **Categorical Latents**: Replaced continuous Gaussians with vectors of 32 discrete categorical variables (eliminates mode collapse).
-* **Symlog Predictions**: Compresses arbitrarily scaled rewards and values using $\text{symlog}(x) \doteq \text{sign}(x) \ln(|x| + 1)$, enabling training across completely different domains without hyperparameter tuning.
+### 4.3 TD-MPC2 (Random Sequence Sampling MPC + Direct `F_Q` Optimization)
+* **Actor (Action Selection)**: **Guided Random Action-Sequence Sampling (MPC)** — encodes `o` via `H`, generates multiple random candidate action sequences `(a_1, a_2, a_3)`, unrolls `G` and `F_V` to score each sequence:
 
-> 💡 **粵語解構 (DreamerV3 點樣喺 Minecraft 掘出鑽石？)**:  
-> 喺《Minecraft》入面由零開始掘鑽石，係 RL 界多年嘅終極噩夢（要先斬樹、整工作台、做木鎬、採石、做石鎬、搵鐵、熔鐵、做鐵鎬，再去深層地底掘鑽石，成個過程要幾萬步，而且前幾千步 Reward 係 0）！  
-> **DreamerV3 點樣創造奇蹟？**  
-> 1. **唔用連乘微積分，改用離散 Categorical 變量**：避免數值爆炸。  
-> 2. **Symlog 縮放**：無論你獎勵係 0.001 分定係 1,000,000 分，一律用雙對數壓平，模型唔會爆 gradients！  
-> 3. **夢境可微分反向傳播（Analytic Gradients）**：喺腦海入面想像 15 步未來，直接對神經網絡做微積分求導！DreamerV3 成為歷史上第一個零人類專家數據、純靠自學喺 Minecraft 掘到鑽石嘅通用 AI！
+$$G_{\text{score}} = r_1 + \gamma r_2 + \gamma^2 r_3 + \gamma^3 F_V(s_3)$$
+
+  Iteratively refines/resamples around the highest-scoring sequences until convergence, then executes only the **first action** of the best sequence.
+* **Learner (Training)**:
+  * Samples sequences from the Replay Buffer and unrolls `H, G` over multiple steps to train the model on reward/value errors.
+  * **Key difference in Policy Training**: Does **NOT** use Policy Gradient! Instead, substitutes `a = F_pi(s)` into `F_Q(s, a)` and differentiates `F_Q(s, F_pi(s))` w.r.t. `F_pi` via the chain rule — **training the policy directly through the Q-network** to maximize `F_Q`.
+* **Complexity**: **Medium Actor** (MPC random sampling/scoring; lighter than MCTS, heavier than Dreamer) + **Multi-step Learner**.
+* *Professor's note*: Comes from Control Theory (**Model Predictive Control**).
+
+### 4.4 Side-by-Side Comparison
+
+| Feature | MuZero | Dreamer | TD-MPC2 |
+| :--- | :--- | :--- | :--- |
+| **Actor Action Selection** | **MCTS** over `H, G, F` | Direct call to **`F_pi(H(o))`** (no search) | **Random action-sequence sampling (MPC)** + scoring with `G, F_V` |
+| **Observation Decoder?** | No | **Yes** (`s -> o_hat`) | No |
+| **How Policy `F_pi` Trains** | Supervised alignment to **`pi_MCTS`** | **Policy Gradient (Actor-Critic)** on imagined rollouts | **Chain rule directly through `F_Q(s, F_pi(s))`** (no PG) |
+| **Actor Complexity** | High | Low | Medium |
+| **Learner Complexity** | High (contiguous sequence unrolling) | High (decoder + imagination rollouts) | High (multi-step sequence unrolling) |
+
+> 💡 **粵語解構 (三巨頭一句記晒)**:
+> * **MuZero**：Actor 靠 **MCTS 慢工出細貨**；Learner 將 Replay 連續片段展開多步，同時追齊真實 `r`、MCTS 嘅 `pi` 同 `V`。
+> * **Dreamer**：Actor **最懶最輕**（直接 `H -> F_pi` 出招）；Learner 靠 **Decoder 重建畫面**學好個 Model，再喺夢境入面跑 **Actor-Critic** 練 `F_pi`。
+> * **TD-MPC2**：Actor 靠 **隨機抽多條動作序列做 MPC 評分**揀第一步；Learner **唔用 Policy Gradient**，而係直接透過鏈式法則求導去最大化 `F_Q(s, F_pi(s))`。
 
 ---
 
-## 4. MuZero: Planning in Abstract Latent Dynamics
+## 5. Exam Tips & Sample Long-Answer Questions
 
-Schrittwieser et al. (DeepMind, Nature 2020) resolved a fundamental inefficiency in World Models: **Why waste neural capacity predicting irrelevant background pixels?**
+### Exam Tips (Based on L8 & L9)
+* **Format**: Final Test (Test B) is **Long Answer**. Focus on explaining *why* architectures are designed this way and *how* signals flow—not memorizing paper-specific hyperparameters.
+* **High-Yield Review Material**: The professor spent the first 15 minutes of L9 reviewing **DQN (Frame Stacking + Replay Buffer decoupling)**, **Dyna vs. MCTS/UCT**, and **Actor-Critic Advantage** specifically because Test B is coming up. Make sure you can connect those to L9.
+* **Core L9 Focus**:
+  1. The unified **`H / G / F`** + **Replay Buffer** architecture.
+  2. Why `H` is needed (trajectory self-intersection / state aliasing in `O`-space) and how `H, G` are trained without labels via the **Chain Rule**.
+  3. Exact differences among **MuZero**, **Dreamer**, and **TD-MPC2** (especially Actor selection vs. Learner policy update).
 
-```mermaid
-flowchart LR
-    Obs["Raw State / Pixels o_t"] --> Rep["Representation Net h(o_t)"]
-    Rep --> LatentS["Abstract Latent s^0"]
-    LatentS & Action["Action a^0"] --> Dyn["Dynamics Net g(s^0, a^0)"]
-    Dyn --> NextS["Next Latent s^1 & Reward r^1"]
-    NextS --> Pred["Prediction Net f(s^1)"]
-    Pred --> Out["Policy pi^1 & Value v^1"]
-```
+---
 
-### The Three Functions of MuZero:
-1. **Representation Function ($h_\theta$)**: Maps past observations to initial abstract latent state: $s^0 = h_\theta(o_1, \dots, o_t)$.
-2. **Dynamics Function ($g_\theta$)**: Transitions latent states forward and predicts immediate reward: $(r^k, s^k) = g_\theta(s^{k-1}, a^k)$.
-3. **Prediction Function ($f_\theta$)**: Directly predicts policy logits and value from latent state: $(p^k, v^k) = f_\theta(s^k)$.
+### Sample Exam Questions (Long Answer Practice)
 
-* **The Breakthrough**: The abstract state $s^k$ has **no semantics matching visual frames**; it is trained purely to predict the quantities essential for winning: **Policy ($\pi$), Value ($v$), and Reward ($r$)**!
+#### Question 1: Training Abstract Latent Models Without Ground-Truth State Labels
+> **Prompt**: In modern model-based RL (`H`, `G`, `F`), the encoder `H` maps observations `o` to an abstract latent state `s` that does not correspond to any physical state label from the environment.
+> (a) Why is raw observation space often insufficient for learning dynamics, and what is the geometric role of `H`?
+> (b) Since there is no ground-truth label for `s`, explain how the agent can still train `H` and the latent dynamics model `G`.
 
-> 💡 **粵語解構 (MuZero 的極致哲學：畫得靚有咩用？能打贏先係硬道理！)**:  
-> 以前嘅 World Models（例如 VAE）好執著於「重建畫面」——畫面有棵樹、有朵雲，神經網絡都要費盡心思畫得一清二楚。  
-> 但 DeepMind 嘅 **MuZero** 當頭棒喝：「喂，我而家打緊仗或者捉緊棋，天上面有朵雲同我有咩關係？！**我只在乎贏定輸！**」  
-> 所以 MuZero 的潛在空間完全放棄咗「視覺像素解碼器」，佢嘅抽象神經編碼只預測三樣嘢：  
-> 1. **出邊招（Policy $\pi$）**  
-> 2. **贏面有幾高（Value $v$）**  
-> 3. **有無分攞（Reward $r$）**  
-> 呢種「目標導向嘅純極致抽象規劃」，令 MuZero 橫掃圍棋、國際象棋、日本將棋以及 Atari 遊戲，成為近代強化學習最強悍嘅王牌！
+**Model Answer**:
+* **(a)** Raw observation space is often non-Markovian and suffers from **state aliasing / trajectory self-intersection** (e.g., a single static image cannot distinguish object velocity or direction, so distinct situations collide onto the same observation). `H` applies a learned non-linear transformation that untangles and separates these trajectories in a new latent space so dynamics become predictable and useful for maximizing return.
+* **(b)** Even though `s` has no direct ground-truth label, the environment provides **derived reference data**—primarily the **real reward `R`** (and optionally next observations `o'` via a decoder, or value/policy targets). Because `H -> G -> F` forms a differentiable chain of neural networks, comparing predicted rewards `r_hat = G_R(s, a)` (or value/policy/decoder outputs) against real environment targets produces an error whose gradients flow backward through `F` and `G` into `H` via the **chain rule of calculus**.
+
+---
+
+#### Question 2: Comparing MuZero, Dreamer, and TD-MPC2
+> **Prompt**: MuZero, Dreamer, and TD-MPC2 all share the same `H / G / F` latent model structure and parallel Actor–Replay Buffer–Learner architecture. Compare these three algorithms along:
+> (a) How the **Actor** selects an action at decision time.
+> (b) How the **Learner** updates the policy network `F_pi`.
+> (c) The trade-off in computational complexity between Actor and Learner.
+
+**Model Answer**:
+* **(a) Actor Action Selection**:
+  * **MuZero** runs **MCTS** using `H, G, F` to search future trajectories and selects an action from the resulting `pi_MCTS`.
+  * **Dreamer** performs no tree search; it directly encodes `o` with `H` and calls `F_pi(s)` to pick an action.
+  * **TD-MPC2** uses **Model Predictive Control (MPC)** with guided random action-sequence sampling: it generates candidate sequences, scores them using `G` and `F_V` (`r_1 + gamma*r_2 + ... + F_V(s_k)`), iteratively refines the top candidates, and executes the first action of the best sequence.
+* **(b) Learner Policy Update**:
+  * **MuZero** samples contiguous sequences from the Replay Buffer, unrolls `G` over multiple steps, and trains `F_pi` to match the stored `pi_MCTS` targets.
+  * **Dreamer** first trains `H` and `G` (using reward error + an observation decoder), then generates **imagined trajectories** inside `G` and trains `F_pi` via **Policy Gradient / Actor-Critic**.
+  * **TD-MPC2** does not use Policy Gradient; it substitutes `F_pi(s)` into `F_Q(s, F_pi(s))` and updates `F_pi` directly through `F_Q` via the chain rule to maximize predicted Q-value.
+* **(c) Complexity Trade-off**:
+  * **MuZero** is heavy on both Actor (MCTS) and Learner (multi-step sequence unrolling).
+  * **Dreamer** has a very lightweight Actor (`F_pi` forward pass only) and a heavy Learner (decoder reconstruction + imagination rollouts).
+  * **TD-MPC2** sits in between on the Actor side (MPC sequence sampling is lighter than full MCTS, heavier than Dreamer's direct policy call) with a multi-step unrolling Learner.
+
+---
+
+#### Question 3: DQN Decoupling and Why Planning Algorithms Became Necessary
+> **Prompt**: Explain how the Replay Buffer in DQN decouples action selection from learning, and why this decoupling is important. Then explain the fundamental limitation of DQN on strategic tasks that motivated planning-based methods like MuZero and TD-MPC2.
+
+**Model Answer**:
+* **Decoupling via Replay Buffer**: In DQN, action selection (interacting with the environment and storing `(s, a, r, s')` tuples) runs separately from learning (sampling random mini-batches from the Replay Buffer). This allows experience reuse, stabilizes neural network training by averaging errors across mini-batches, and prevents the learner from overfitting to sequential, correlated trajectories—instead learning objective environment transitions.
+* **Limitation Leading to L9**: While DQN excels at reactive tasks (many 2014 Atari games), it only learns reactive state-action values and cannot explicitly look ahead or plan multi-step action sequences. Strategic tasks requiring multi-step lookahead motivate combining a learned latent dynamics model (`H, G`) with decision-time planning—such as MCTS in **MuZero** or action-sequence MPC in **TD-MPC2**.

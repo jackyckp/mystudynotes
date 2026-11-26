@@ -1,5 +1,7 @@
 # APS1080: Intro to Reinforcement Learning
+
 # Lecture 12 Study Notes: Comprehensive Course Synthesis & Cumulative Test B Exam Mastery
+
 **Textbook Reference**: Sutton & Barto (2020), Chapters 1–13  
 **Course Milestones**: Cumulative Test A (Oct 21) & Cumulative Test B (Dec 2) — 90% Course Grade Weight  
 **Associated Workspace Reference**: [Lecture 1–11 Study Notes](file:///G:/Other%20computers/My%20Computer/aps1080/)
@@ -9,6 +11,7 @@
 ## 1. The Grand Architectural Map of Reinforcement Learning
 
 Every algorithm in reinforcement learning can be placed along two fundamental axes:
+
 1. **Sample Backups vs. Full-Width Backups** (Trial-and-error experience vs. Model distribution expectation).
 2. **Bootstrapping vs. Non-Bootstrapping** (Updating estimates from successor estimates vs. Actual returns).
 
@@ -33,6 +36,7 @@ quadrantChart
 
 > 💡 **粵語解構 (全課程大一統：兩條坐標軸看透天下 RL 算法)**:  
 > 溫書記住呢張四象限圖，成個學期 12 堂課一目了然：  
+>
 > - **橫坐標（Sample vs Full-Width）**：你係咪落場抽樣試錯（Sample，即 MC、TD、DQN），定係企喺高處俯瞰所有可能（Full-Width，即 DP）？  
 > - **縱坐標（Bootstrap vs Non-Bootstrap）**：你係咪用下一個狀態嘅估值嚟抄近路（Bootstrap，即 DP、TD、DQN），定係老老實實打到最後攞真實總分（Non-Bootstrap，即 MC、REINFORCE）？  
 > 只要分清楚呢兩個維度，任何新演算法出現在考試卷上，你都能一眼洞悉佢嘅本質同血統！
@@ -42,6 +46,7 @@ quadrantChart
 ## 2. Master Mathematical Equation Cheatsheet
 
 ### 2.1 The Four Bellman Equations
+
 $$\begin{array}{|l|l|}
 \hline
 \textbf{Equation} & \textbf{Mathematical Definition} \\ \hline

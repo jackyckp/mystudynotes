@@ -2,7 +2,7 @@
 # Lecture 7 Study Notes: Model Learning, Planning & Dyna Architecture
 **Textbook Reference**: Sutton & Barto (2020), Chapter 8  
 **Course Schedule**: Lecture 7 (Nov 4)  
-**Code Reference**: [`chapter08/maze.py`](file:///G:/Other%20computers/My%20Computer/aps1080/chapter08/maze.py), [`chapter08/trajectory_sampling.py`](file:///G:/Other%20computers/My%20Computer/aps1080/chapter08/trajectory_sampling.py), [`chapter08/expectation_vs_sample.py`](file:///G:/Other%20computers/My%20Computer/aps1080/chapter08/expectation_vs_sample.py)
+**Code Reference**: [`code/chapter08/maze.py`](file:///c:/Users/hklov/Local/UToronto/aps1080/code/chapter08/maze.py), [`code/chapter08/trajectory_sampling.py`](file:///c:/Users/hklov/Local/UToronto/aps1080/code/chapter08/trajectory_sampling.py), [`code/chapter08/expectation_vs_sample.py`](file:///c:/Users/hklov/Local/UToronto/aps1080/code/chapter08/expectation_vs_sample.py)
 
 ---
 
